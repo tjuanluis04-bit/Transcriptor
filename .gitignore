@@ -1,0 +1,10 @@
+.gradle/
+build/
+app/build/
+app/.cxx/
+local.properties
+.idea/
+*.iml
+dist/
+# whisper.cpp se clona en cada compilación (ver .github/workflows/build-apk.yml)
+app/src/main/cpp/whisper.cpp/

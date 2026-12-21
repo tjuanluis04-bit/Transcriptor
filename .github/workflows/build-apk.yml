@@ -1,0 +1,76 @@
+name: Compilar APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # necesario para publicar el APK en la pestaña "Releases"
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: Compilar y publicar el APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v6
+
+      - name: Instalar Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Instalar Android SDK y NDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1"
+
+      # El motor de voz (whisper.cpp) no va en el repositorio: se descarga fijando una versión.
+      - name: Descargar el motor de voz (whisper.cpp)
+        run: git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp.git app/src/main/cpp/whisper.cpp
+
+      # Si no subiste keystore/transcriptor.p12, se crea una nueva (el APK funciona igual,
+      # pero Android pedirá desinstalar la versión anterior antes de instalar la nueva).
+      - name: Preparar la clave de firma
+        run: |
+          if [ ! -f keystore/transcriptor.p12 ]; then
+            mkdir -p keystore
+            keytool -genkeypair -keystore keystore/transcriptor.p12 -storetype PKCS12 \
+              -storepass transcriptor -keypass transcriptor -alias transcriptor \
+              -keyalg RSA -keysize 2048 -validity 36500 -dname "CN=Transcriptor"
+          fi
+
+      - name: Compilar el APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Nombrar el APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/Transcriptor-build${{ github.run_number }}.apk"
+
+      - name: Guardar el APK como artefacto
+        uses: actions/upload-artifact@v6
+        with:
+          name: Transcriptor-APK
+          path: dist/*.apk
+          if-no-files-found: error
+
+      - name: Publicar el APK en Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" dist/*.apk \
+            --title "Transcriptor build ${{ github.run_number }}" \
+            --notes "APK listo para instalar en Android (arm64). Commit ${{ github.sha }}." \
+            --target "${{ github.sha }}"
