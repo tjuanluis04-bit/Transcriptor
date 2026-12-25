@@ -2,7 +2,10 @@
 // Clase Kotlin asociada: com.transcriptor.app.WhisperJni (object con @JvmStatic external).
 #include <jni.h>
 
+#include <unistd.h>
+
 #include <atomic>
+#include <cstdio>
 #include <string>
 
 #include "whisper.h"
@@ -30,22 +33,54 @@ inline whisper_context * as_ctx(jlong ptr) {
     return reinterpret_cast<whisper_context *>(ptr);
 }
 
+struct FdReader {
+    FILE * file;
+};
+
+size_t fd_read(void * ctx, void * output, size_t size) {
+    auto * r = static_cast<FdReader *>(ctx);
+    return r->file != nullptr ? std::fread(output, 1, size, r->file) : 0;
+}
+
+bool fd_eof(void * ctx) {
+    auto * r = static_cast<FdReader *>(ctx);
+    return r->file == nullptr || std::feof(r->file) != 0;
+}
+
+void fd_close(void * ctx) {
+    auto * r = static_cast<FdReader *>(ctx);
+    if (r->file != nullptr) {
+        std::fclose(r->file);
+        r->file = nullptr;
+    }
+}
+
 } // namespace
 
 extern "C" {
 
+// Carga el modelo desde un descriptor de archivo abierto por Android (almacenamiento privado o una
+// carpeta elegida por la persona). El descriptor pasa a ser propiedad de esta función.
 JNIEXPORT jlong JNICALL
-Java_com_transcriptor_app_WhisperJni_load(JNIEnv * env, jclass, jstring jpath) {
-    const char * path = env->GetStringUTFChars(jpath, nullptr);
-    if (path == nullptr) return 0;
+Java_com_transcriptor_app_WhisperJni_loadFd(JNIEnv *, jclass, jint fd) {
+    FILE * file = fdopen(fd, "rb");
+    if (file == nullptr) {
+        close(fd);
+        return 0;
+    }
+    FdReader reader{file};
+    whisper_model_loader loader{};
+    loader.context = &reader;
+    loader.read    = fd_read;
+    loader.eof     = fd_eof;
+    loader.close   = fd_close;
 
     whisper_context_params cparams = whisper_context_default_params();
     cparams.use_gpu = false;
 
-    whisper_context * ctx = whisper_init_from_file_with_params(path, cparams);
-    if (ctx == nullptr) LOGE("No se pudo cargar el modelo: %s", path);
-
-    env->ReleaseStringUTFChars(jpath, path);
+    whisper_context * ctx = whisper_init_with_params(&loader, cparams);
+    fd_close(&reader); // whisper ya lo cierra; esto solo cubre un fallo temprano
+    if (ctx == nullptr) LOGE("No se pudo cargar el modelo");
     return reinterpret_cast<jlong>(ctx);
 }
 
@@ -63,11 +98,13 @@ Java_com_transcriptor_app_WhisperJni_setAbort(JNIEnv *, jclass, jboolean value) 
 // y -3 si se canceló.
 JNIEXPORT jint JNICALL
 Java_com_transcriptor_app_WhisperJni_transcribe(JNIEnv * env, jclass, jlong ptr, jfloatArray jsamples,
-                                                jint nSamples, jstring jlang, jint threads) {
+                                                jint nSamples, jstring jlang, jint threads, jint beamSize) {
     whisper_context * ctx = as_ctx(ptr);
     if (ctx == nullptr) return -1;
 
-    whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    whisper_full_params params = whisper_full_default_params(
+        beamSize > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
+    if (beamSize > 1) params.beam_search.beam_size = beamSize;
     params.print_realtime   = false;
     params.print_progress   = false;
     params.print_timestamps = false;

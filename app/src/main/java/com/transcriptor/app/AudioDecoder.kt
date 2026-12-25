@@ -21,7 +21,11 @@ class AudioDecoder(private val fd: FileDescriptor) {
     var durationUs: Long = 0L
         private set
 
-    fun decode(isCancelled: () -> Boolean, sink: (pcm: ShortArray, count: Int, positionUs: Long) -> Unit) {
+    /**
+     * Decodifica desde [startUs] (relativo al inicio del audio), para reanudar un video largo sin
+     * volver a transcribir lo ya hecho.
+     */
+    fun decode(startUs: Long, isCancelled: () -> Boolean, sink: (pcm: ShortArray, count: Int, positionUs: Long) -> Unit) {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -41,6 +45,9 @@ class AudioDecoder(private val fd: FileDescriptor) {
             if (track < 0 || format == null) throw NoAudioException("Este archivo no tiene audio")
 
             extractor.selectTrack(track)
+            val baseUs = extractor.sampleTime.coerceAtLeast(0L) // algunos formatos no empiezan en 0
+            val skipUntilUs = baseUs + startUs
+            if (startUs > 0L) extractor.seekTo(skipUntilUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             if (format.containsKey(MediaFormat.KEY_DURATION)) durationUs = format.getLong(MediaFormat.KEY_DURATION)
 
             val mime = format.getString(MediaFormat.KEY_MIME) ?: throw NoAudioException("Audio no compatible")
@@ -116,6 +123,17 @@ class AudioDecoder(private val fd: FileDescriptor) {
                                 }
                             }
                             produced = resampler.process(mono, frames, out)
+                            val pts = info.presentationTimeUs
+                            if (startUs > 0L && pts < skipUntilUs) {
+                                // Se descarta lo anterior al punto de reanudación (16 muestras por ms).
+                                val skip = ((skipUntilUs - pts) * 16L / 1000L).toInt()
+                                if (skip >= produced) {
+                                    produced = 0
+                                } else {
+                                    System.arraycopy(out, skip, out, 0, produced - skip)
+                                    produced -= skip
+                                }
+                            }
                         }
                     }
                     val ended = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0

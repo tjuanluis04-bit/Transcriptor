@@ -2,6 +2,8 @@
 build/
 app/build/
 app/.cxx/
+engine-v82/build/
+engine-v82/.cxx/
 local.properties
 .idea/
 *.iml

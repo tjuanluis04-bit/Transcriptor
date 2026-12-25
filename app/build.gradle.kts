@@ -14,8 +14,8 @@ android {
         minSdk = 26
         targetSdk = 34 // sin edge-to-edge forzado: la interfaz web gestiona las barras del sistema
         val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionCode = run
-        versionName = "1.0.$run"
+        versionCode = 2000 + run // siempre mayor que la versión 1, para instalarse encima
+        versionName = "2.0.$run"
 
         ndk {
             // Todos los teléfonos Android modernos son arm64. Añade "x86_64" si quieres probar en emulador.
@@ -68,4 +68,8 @@ android {
         abortOnError = false
         checkReleaseBuilds = false
     }
+}
+
+dependencies {
+    implementation(project(":engine-v82"))
 }

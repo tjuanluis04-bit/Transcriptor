@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Transcriptor"
 include(":app")
+include(":engine-v82") // el mismo motor compilado para procesadores ARM modernos
